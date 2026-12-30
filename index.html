@@ -250,6 +250,39 @@
       text-align: center;
     }
 
+    .ticker-search-field { position: relative; z-index: 20; }
+    .ticker-search-field:focus-within { z-index: 30; }
+    .ticker-search-box { position: relative; }
+    .ticker-search-popover { top: calc(100% + 5px); }
+    .ticker-search-option { display: block; }
+    .ticker-search-option strong { font-weight: 750; }
+    .ticker-search-option small {
+      display: block;
+      overflow: hidden;
+      color: var(--muted);
+      font-size: .74rem;
+      font-weight: 400;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .ticker-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .ticker-chips[hidden] { display: none; }
+    .ticker-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 4px 8px;
+      border: 1px solid rgba(72, 214, 165, .45);
+      border-radius: 999px;
+      color: var(--accent);
+      background: var(--accent-soft);
+      font-size: .76rem;
+      font-weight: 750;
+      line-height: 1.2;
+    }
+    .ticker-chip:hover, .ticker-chip:focus-visible { border-color: var(--accent); outline: none; }
+    .ticker-chip span { font-size: 1rem; line-height: 1; }
+
     .reset {
       height: 44px;
       padding: 0 17px;
@@ -970,9 +1003,15 @@
           </div>
         </div>
       </div>
-      <div class="field">
+      <div class="field ticker-search-field">
         <label for="filter-search">Cliente o activo</label>
-        <input class="control" id="filter-search" type="search" placeholder="Nombre, comitente, ticker…" autocomplete="off">
+        <div class="ticker-search-box" id="ticker-search-box">
+          <input class="control" id="filter-search" type="search" placeholder="Nombre, comitente, ticker…" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="ticker-suggestions">
+          <div class="search-select-popover ticker-search-popover" id="ticker-search-popover" hidden>
+            <div class="search-select-options" id="ticker-suggestions" role="listbox" aria-label="Tickers sugeridos" aria-multiselectable="true"></div>
+          </div>
+        </div>
+        <div class="ticker-chips" id="ticker-chips" aria-label="Tickers seleccionados" hidden></div>
       </div>
       <button class="reset" id="reset-filters" type="button">Limpiar filtros</button>
     </section>
@@ -1153,6 +1192,7 @@
         type: new Set(),
         industry: new Set(),
         issuer: new Set(),
+        tickers: new Set(),
         search: '',
         page: 1,
         pageSize: 50,
@@ -1198,6 +1238,10 @@
         issuerSearch: document.getElementById('issuer-search'),
         issuerOptions: document.getElementById('issuer-options'),
         search: document.getElementById('filter-search'),
+        tickerSearchBox: document.getElementById('ticker-search-box'),
+        tickerSearchPopover: document.getElementById('ticker-search-popover'),
+        tickerSuggestions: document.getElementById('ticker-suggestions'),
+        tickerChips: document.getElementById('ticker-chips'),
         reset: document.getElementById('reset-filters'),
         exportExcel: document.getElementById('export-excel'),
         exportStatus: document.getElementById('export-status'),
@@ -1421,6 +1465,73 @@
           .join(', ');
       }
 
+      const tickerOptionIds = sortedDimensionIds('ticker')
+        .filter(id => dimValue('ticker', id).trim() && dimValue('ticker', id) !== 'Sin dato');
+      const tickerDescriptions = new Map();
+      for (const row of rows) {
+        if (!tickerDescriptions.has(row[R.ticker])) {
+          const description = dimValue('instrumento', row[R.instrumento]);
+          if (description !== 'Sin dato') tickerDescriptions.set(row[R.ticker], description);
+        }
+      }
+
+      function setTickerSuggestionsOpen(open) {
+        els.tickerSearchPopover.hidden = !open;
+        els.search.setAttribute('aria-expanded', String(open));
+      }
+
+      function renderTickerSuggestions() {
+        const query = normalize(els.search.value);
+        if (!query) {
+          setTickerSuggestionsOpen(false);
+          return;
+        }
+        const matches = tickerOptionIds.filter(id => normalize(dimValue('ticker', id)).includes(query));
+        matches.sort((a, b) => {
+          const nameA = normalize(dimValue('ticker', a));
+          const nameB = normalize(dimValue('ticker', b));
+          const rankA = nameA === query ? 0 : nameA.startsWith(query) ? 1 : 2;
+          const rankB = nameB === query ? 0 : nameB.startsWith(query) ? 1 : 2;
+          return rankA - rankB || collator.compare(dimValue('ticker', a), dimValue('ticker', b));
+        });
+        els.tickerSuggestions.innerHTML = matches.length
+          ? matches.slice(0, 30).map(id => {
+            const ticker = dimValue('ticker', id);
+            const description = tickerDescriptions.get(id);
+            return `<button class="search-select-option ticker-search-option" type="button" role="option" ` +
+              `data-ticker-id="${id}" aria-selected="${state.tickers.has(id)}">` +
+              `<strong>${escapeHtml(ticker)}</strong>` +
+              (description ? `<small>${escapeHtml(description)}</small>` : '') + '</button>';
+          }).join('')
+          : '<div class="search-select-empty">No hay tickers que coincidan. Podés seguir buscando un cliente.</div>';
+        setTickerSuggestionsOpen(true);
+      }
+
+      function renderTickerChips() {
+        els.tickerChips.hidden = state.tickers.size === 0;
+        els.tickerChips.innerHTML = [...state.tickers]
+          .sort((a, b) => collator.compare(dimValue('ticker', a), dimValue('ticker', b)))
+          .map(id => `<button class="ticker-chip" type="button" data-remove-ticker="${id}" ` +
+            `aria-label="Quitar ${escapeHtml(dimValue('ticker', id))}">` +
+            `${escapeHtml(dimValue('ticker', id))}<span aria-hidden="true">×</span></button>`).join('');
+      }
+
+      function toggleTicker(id, add = true) {
+        if (!Number.isInteger(id) || !tickerOptionIds.includes(id)) return;
+        if (add) {
+          if (state.tickers.has(id)) state.tickers.delete(id);
+          else state.tickers.add(id);
+        } else state.tickers.delete(id);
+        clearTimeout(searchTimer);
+        els.search.value = '';
+        state.search = '';
+        state.page = 1;
+        setTickerSuggestionsOpen(false);
+        renderTickerChips();
+        renderAll();
+        els.search.focus();
+      }
+
       function formatDate(iso) {
         const date = new Date(iso);
         if (Number.isNaN(date.getTime())) return 'Sin fecha';
@@ -1463,6 +1574,7 @@
           if (state.type.size && !state.type.has(row[R.tipo])) continue;
           if (state.industry.size && !state.industry.has(row[R.industria])) continue;
           if (state.issuer.size && !state.issuer.has(row[R.emisor])) continue;
+          if (state.tickers.size && !state.tickers.has(row[R.ticker])) continue;
           if (!rowMatchesSearch(row, query)) continue;
           output.push(i);
         }
@@ -1931,6 +2043,9 @@
           type: multiSelectionText('type'),
           industry: multiSelectionText('industry'),
           issuer: multiSelectionText('issuer'),
+          tickers: state.tickers.size
+            ? [...state.tickers].map(id => dimValue('ticker', id)).sort(collator.compare).join(', ')
+            : 'Todos',
           search: state.search || 'Sin búsqueda',
           generatedAt: new Intl.DateTimeFormat('es-AR', {
             day: '2-digit', month: '2-digit', year: 'numeric',
@@ -2045,6 +2160,7 @@
           ['Tipo de activo', filterContext.type, 'text'],
           ['Industria', filterContext.industry, 'text'],
           ['Emisor / Entidad', filterContext.issuer, 'text'],
+          ['Tickers seleccionados', filterContext.tickers, 'text'],
           ['Búsqueda', filterContext.search, 'text'],
           ['Posiciones exportadas', indices.length, 'integer'],
           ['Tenencia total USD', selectedTotal, 'money'],
@@ -2172,7 +2288,8 @@
         const filterContext = currentExportContext();
         const hasFilters = state.fa.size > 0 || state.advisor.size > 0 ||
           state.currency.size > 0 || state.type.size > 0 ||
-          state.industry.size > 0 || state.issuer.size > 0 || Boolean(state.search);
+          state.industry.size > 0 || state.issuer.size > 0 ||
+          state.tickers.size > 0 || Boolean(state.search);
         const filename = 'tenencias_' + (hasFilters ? 'filtradas_' : 'completas_') + new Date().toISOString().slice(0, 10) + '.xlsx';
 
         state.exporting = true;
@@ -2308,11 +2425,54 @@
 
       els.search.addEventListener('input', () => {
         clearTimeout(searchTimer);
+        renderTickerSuggestions();
         searchTimer = setTimeout(() => {
           state.search = els.search.value;
           state.page = 1;
           renderAll();
         }, 220);
+      });
+      els.search.addEventListener('focus', renderTickerSuggestions);
+      els.search.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && !els.tickerSearchPopover.hidden) {
+          event.preventDefault();
+          event.stopPropagation();
+          setTickerSuggestionsOpen(false);
+        } else if (event.key === 'ArrowDown' && !els.tickerSearchPopover.hidden) {
+          const first = els.tickerSuggestions.querySelector('[data-ticker-id]');
+          if (first) { event.preventDefault(); first.focus(); }
+        } else if (event.key === 'Enter' && !els.tickerSearchPopover.hidden) {
+          const first = els.tickerSuggestions.querySelector('[data-ticker-id]');
+          if (first) { event.preventDefault(); toggleTicker(Number(first.dataset.tickerId)); }
+        }
+      });
+      els.tickerSuggestions.addEventListener('click', event => {
+        const option = event.target.closest('[data-ticker-id]');
+        if (option) toggleTicker(Number(option.dataset.tickerId));
+      });
+      els.tickerSuggestions.addEventListener('keydown', event => {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+          setTickerSuggestionsOpen(false);
+          els.search.focus();
+        } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          const options = [...els.tickerSuggestions.querySelectorAll('[data-ticker-id]')];
+          const index = options.indexOf(document.activeElement);
+          const next = index + (event.key === 'ArrowDown' ? 1 : -1);
+          event.preventDefault();
+          if (options[next]) options[next].focus();
+          else if (next < 0) els.search.focus();
+        }
+      });
+      els.tickerChips.addEventListener('click', event => {
+        const chip = event.target.closest('[data-remove-ticker]');
+        if (chip) toggleTicker(Number(chip.dataset.removeTicker), false);
+      });
+      els.tickerSearchBox.addEventListener('focusout', () => {
+        setTimeout(() => {
+          if (!els.tickerSearchBox.contains(document.activeElement)) setTickerSuggestionsOpen(false);
+        }, 0);
       });
       els.pageSize.addEventListener('change', () => {
         state.pageSize = Number(els.pageSize.value);
@@ -2329,12 +2489,15 @@
         renderTable();
       });
       els.reset.addEventListener('click', () => {
+        clearTimeout(searchTimer);
         Object.assign(state, {
           fa: new Set(), advisor: new Set(), currency: new Set(),
-          type: new Set(), industry: new Set(), issuer: new Set(),
+          type: new Set(), industry: new Set(), issuer: new Set(), tickers: new Set(),
           search: '', page: 1
         });
         els.search.value = '';
+        setTickerSuggestionsOpen(false);
+        renderTickerChips();
         setMultiSelectOpen('', false);
         updateMultiSelectTrigger('fa');
         updateMultiSelectTrigger('currency');
@@ -2384,6 +2547,7 @@
       document.addEventListener('click', event => {
         const clickedInside = Object.values(multiSelects).some(config => config.box.contains(event.target));
         if (!clickedInside) setMultiSelectOpen('', false);
+        if (!els.tickerSearchBox.contains(event.target)) setTickerSuggestionsOpen(false);
       });
       document.addEventListener('keydown', event => {
         if (event.key !== 'Escape') return;
